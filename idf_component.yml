@@ -1,0 +1,13 @@
+version: "1.0.0"
+description: "GSL3670 multi-touch controller driver for the Seeed reTerminal D1001"
+url: "https://github.com/Seeed-Studio/reTerminal-D1001"
+repository: "https://github.com/Seeed-Studio/reTerminal-D1001.git"
+license: "GPL-2.0-or-later"
+tags:
+  - touch
+  - gsl3670
+  - reterminal
+  - d1001
+dependencies:
+  idf: ">=5.4"
+  esp_lcd_touch: "^1.1.0"
