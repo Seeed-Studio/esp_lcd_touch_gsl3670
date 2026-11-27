@@ -11,7 +11,7 @@ The component wraps Silead's GSL3670 point algorithm in the standard
 - up to three simultaneous contacts with stable track IDs;
 - reset through a board callback (the D1001 reset line is on its PCA9535
   expander, not a GPIO);
-- a corrected 44-byte report buffer and contact-count clamping;
+- a corrected 44-byte report buffer, pre-decode I2C error and contact-count validation, and output clamping;
 - ESP-IDF 5.4+ APIs, including ESP-IDF 6.1.
 
 ## License

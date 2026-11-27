@@ -23,7 +23,13 @@
 #define TAG "gsl3670"
 
 /* gsl3670 registers */
-#define ESP_LCD_TOUCH_GSL3670_READ_XY_REG     (0x80)
+#define ESP_LCD_TOUCH_GSL3670_READ_XY_REG        (0x80)
+#define ESP_LCD_TOUCH_GSL3670_REPORT_POINTS_MAX  (10U)
+#define ESP_LCD_TOUCH_GSL3670_REPORT_LEN         (4U + (ESP_LCD_TOUCH_GSL3670_REPORT_POINTS_MAX * 4U))
+
+_Static_assert(sizeof(((struct gsl_touch_info *)0)->x) / sizeof(((struct gsl_touch_info *)0)->x[0]) ==
+                   ESP_LCD_TOUCH_GSL3670_REPORT_POINTS_MAX,
+               "GSL3670 report point limit must match gsl_touch_info array capacity");
 
 /* gsl3670 support key num */
 #define ESP_gsl3670_TOUCH_MAX_BUTTONS         (9)
@@ -217,6 +223,8 @@ esp_err_t esp_lcd_touch_new_i2c_gsl3670(esp_lcd_panel_io_handle_t io, const esp_
 
     /* Mutex */
     esp_lcd_touch_gsl3670->data.lock.owner = portMUX_FREE_VAL;
+    Finger_num = 0;
+    memset(XY_Coordinate, 0, sizeof(XY_Coordinate));
 
     /* Save config */
     memcpy(&esp_lcd_touch_gsl3670->config, config, sizeof(esp_lcd_touch_config_t));
@@ -281,74 +289,80 @@ static esp_err_t esp_lcd_touch_gsl3670_exit_sleep(esp_lcd_touch_handle_t tp)
 
 static esp_err_t esp_lcd_touch_gsl3670_read_data(esp_lcd_touch_handle_t tp)
 {
-    esp_err_t err;
-    uint8_t touch_data[44];
+    uint8_t touch_data[ESP_LCD_TOUCH_GSL3670_REPORT_LEN] = {0};
     uint16_t x_poit, y_poit, x2_poit, y2_poit;
 
-    assert(tp != NULL);
+    ESP_RETURN_ON_FALSE(tp != NULL, ESP_ERR_INVALID_ARG, TAG, "touch handle is NULL");
 
-// #ifdef USE_GSL_NOID_VERSION
+    esp_err_t err = touch_gsl3670_i2c_read(tp, ESP_LCD_TOUCH_GSL3670_READ_XY_REG, touch_data, sizeof(touch_data));
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    const uint8_t raw_finger_num = touch_data[0];
+    if (raw_finger_num > ESP_LCD_TOUCH_GSL3670_REPORT_POINTS_MAX) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+
     struct gsl_touch_info cinfo = {0};
     unsigned int tmp1 = 0;
     uint8_t buf[4] = {0};
-// #endif
 
-    memset(XY_Coordinate,0,sizeof(XY_Coordinate));
-
-    err = touch_gsl3670_i2c_read(tp, ESP_LCD_TOUCH_GSL3670_READ_XY_REG, touch_data, 44);
-    Finger_num = touch_data[0];
-    // ESP_LOGI(TAG,"0x80 = %d",touch_data[0]);
-
-    cinfo.finger_num = Finger_num;	
-    for(int j=0;j<Finger_num;j++)
+    cinfo.finger_num = raw_finger_num;
+    for (uint8_t j = 0; j < raw_finger_num; j++)
     {
-        x_poit = touch_data[(j+1)*4+3] & 0x0f;
-        x2_poit = touch_data[(j+1)*4+2];
+        x_poit = touch_data[(j + 1) * 4 + 3] & 0x0f;
+        x2_poit = touch_data[(j + 1) * 4 + 2];
         cinfo.x[j] = x_poit << 8 | x2_poit;
-        y_poit = touch_data[(j+1)*4+1];
-        y2_poit = touch_data[(j+1)*4+0];
+        y_poit = touch_data[(j + 1) * 4 + 1];
+        y2_poit = touch_data[(j + 1) * 4 + 0];
         cinfo.y[j] = y_poit << 8 | y2_poit;
-        cinfo.id[j] = ((touch_data[(j+1)*4+3] & 0xf0) >> 4);
+        cinfo.id[j] = ((touch_data[(j + 1) * 4 + 3] & 0xf0) >> 4);
     }
-		
-	gsl_alg_id_main(&cinfo);
-	tmp1=gsl_mask_tiaoping();
-	
-	if(tmp1>0&&tmp1<0xffffffff)
-	{
-		uint8 addr = 0xf0;
-		buf[0]=0xa;buf[1]=0;buf[2]=0;buf[3]=0;
-		touch_gsl3670_i2c_write(tp,addr, buf, 4);
-		addr = 0x8;
-		buf[0]=(uint8)(tmp1 & 0xff);
-		buf[1]=(uint8)((tmp1>>8) & 0xff);
-		buf[2]=(uint8)((tmp1>>16) & 0xff);
-		buf[3]=(uint8)((tmp1>>24) & 0xff);
-		
-		touch_gsl3670_i2c_write(tp,addr, buf, 4);
-	}
-	Finger_num = cinfo.finger_num;
-    if (Finger_num > MAX_FINGER_NUM) { Finger_num = MAX_FINGER_NUM; }
-    cinfo.finger_num = Finger_num;	
 
-    for(int j=0;j<Finger_num;j++)
+    gsl_alg_id_main(&cinfo);
+    tmp1 = gsl_mask_tiaoping();
+
+    if (tmp1 > 0 && tmp1 < 0xffffffff)
     {
-        XY_Coordinate[j].x_position = cinfo.x[j];
-        XY_Coordinate[j].y_position = cinfo.y[j];
-        XY_Coordinate[j].finger_id = cinfo.id[j];
+        uint8 addr = 0xf0;
+        buf[0] = 0xa;
+        buf[1] = 0;
+        buf[2] = 0;
+        buf[3] = 0;
+        err = touch_gsl3670_i2c_write(tp, addr, buf, 4);
+        if (err != ESP_OK) {
+            return err;
+        }
+        addr = 0x8;
+        buf[0] = (uint8)(tmp1 & 0xff);
+        buf[1] = (uint8)((tmp1 >> 8) & 0xff);
+        buf[2] = (uint8)((tmp1 >> 16) & 0xff);
+        buf[3] = (uint8)((tmp1 >> 24) & 0xff);
+
+        err = touch_gsl3670_i2c_write(tp, addr, buf, 4);
+        if (err != ESP_OK) {
+            return err;
+        }
     }
 
-			
-    // if(Finger_num >0)
-    // int i=0
-    // printf("%s: %d[i], %d[x_position], %d[y_position], %d[finger_id], %d[finger_num]\n",
-    //       __func__, i, XY_Coordinate[i].x_position, XY_Coordinate[i].y_position, XY_Coordinate[i].finger_id,Finger_num);
-    // i=1;
-    // printf("%s: %d[i], %d[x_position], %d[y_position], %d[finger_id], %d[finger_num]\n",
-    //       __func__, i, XY_Coordinate[i].x_position, XY_Coordinate[i].y_position, XY_Coordinate[i].finger_id,Finger_num);
-    
-    
-    return err;
+    uint8_t reported_fingers = 0;
+    if (cinfo.finger_num > 0) {
+        reported_fingers = (cinfo.finger_num > MAX_FINGER_NUM) ? MAX_FINGER_NUM : (uint8_t)cinfo.finger_num;
+    }
+
+    portENTER_CRITICAL(&tp->data.lock);
+    memset(XY_Coordinate, 0, sizeof(XY_Coordinate));
+    Finger_num = reported_fingers;
+    for (uint8_t j = 0; j < reported_fingers; j++)
+    {
+        XY_Coordinate[j].x_position = (uint16_t)cinfo.x[j];
+        XY_Coordinate[j].y_position = (uint16_t)cinfo.y[j];
+        XY_Coordinate[j].finger_id = (uint8_t)cinfo.id[j];
+    }
+    portEXIT_CRITICAL(&tp->data.lock);
+
+    return ESP_OK;
 }
 
 static bool esp_lcd_touch_gsl3670_get_xy(esp_lcd_touch_handle_t tp, uint16_t *x, uint16_t *y, uint16_t *strength, uint8_t *point_num, uint8_t max_point_num)
